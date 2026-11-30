@@ -1,10 +1,20 @@
 """
 title: Gerador de Arquivos Nidum
 author: Nidum
-version: 2.9.0
+version: 2.9.1
 description: Gera PPTX, XLSX, DOCX, PDF, HTML e APRESENTACAO HTML navegavel no servidor com alto padrao de acabamento (UX/UI) e a identidade do Brand Book nidum v2: fundo branco, cor do produto so nos detalhes, titulos em iBrand, textos em Maxima Nouva embutida, logos oficiais, contraste correto, layouts variados, rodapes e numeracao. Insere imagens anexadas pelo usuario. Devolve link de download nativo.
 requirements: python-pptx, openpyxl, python-docx, reportlab
 changelog:
+  2.9.1:
+    - TABELA NO PDF E NO DOCX (caso de 30/11/2026). O agente mandou a tabela como
+      {"colunas": [...], "linhas": [[...]]} e o PDF imprimiu o dict como texto numa
+      celula so, cortado na margem. Agora a tabela aceita lista de listas (1a linha =
+      cabecalho), {colunas, linhas} e lista de registros; o que nao da para ler sai
+      com log em vez de lixo impresso.
+    - PDF: celula vira paragrafo (quebra linha) e a largura das colunas acompanha o
+      tamanho do texto; cabecalho repete na quebra de pagina.
+    - DOCX: passa a desenhar a tabela (antes ignorava 'tabela' em silencio).
+    - Secao aceita 'titulo'/'title' no lugar de 'heading', com log do alias.
   2.9.0:
     - BRAND BOOK V2 (novembro de 2026). A 2.8.2 seguia o v1 (julho). Base: o manual
       MKT_ManualBrandbook_12-11-2026_v2, que resume o Brand Book v2. O que mudou nos
@@ -1209,6 +1219,67 @@ def _texto_para_secao(txt):
     return sec
 
 
+# ---- SECAO DE DOCUMENTO (PDF/DOCX): tabela e titulo tolerantes (2.9.1) ----
+# CASO 30/11/2026: o agente mandou a tabela como {"colunas": [...], "linhas": [[...]]}
+# - o mesmo formato que a planilha aceita. O PDF so entendia lista de listas: o dict
+# virava UMA celula com o repr do dict, cortado na margem direita. Sem erro, sem log.
+# Agora a tabela passa SEMPRE por aqui e sai como lista de linhas de texto, cabecalho
+# primeiro, retangular (linha curta e completada com ""). O que nao da para ler
+# vira [] com log - melhor sem tabela do que com lixo impresso.
+_ALIAS_TAB_CABECALHO = ("colunas", "cabecalhos", "cabecalho", "columns", "headers", "header")
+_ALIAS_TAB_LINHAS = ("linhas", "rows", "dados", "data", "valores")
+_ALIAS_HEADING = ("heading", "titulo", "title", "subtitulo")
+_ALIAS_TABELA = ("tabela", "table", "quadro")
+
+
+def _celula(v):
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v)
+
+
+def _normalizar_tabela(valor, metodo="gerar_pdf"):
+    valor = _coerce(valor)
+    if not valor:
+        return []
+    cab = []
+    linhas = valor
+    if isinstance(valor, dict):
+        cab = _lista(_campo_alias(valor, _ALIAS_TAB_CABECALHO, metodo))
+        linhas = _campo_alias(valor, _ALIAS_TAB_LINHAS, metodo)
+        log.info("gerador_nidum: %s tabela em formato dict (chaves %s)",
+                 metodo, sorted(str(k) for k in valor.keys()))
+    linhas = [_coerce(r) for r in _lista(linhas)]
+    # Lista de registros ([{"Coluna": valor}, ...]): cabecalho = chaves do 1o.
+    if linhas and all(isinstance(r, dict) for r in linhas) and not cab:
+        cab = list(linhas[0].keys())
+    linhas = [[r.get(c, "") for c in cab] if isinstance(r, dict) else r
+              for r in linhas]
+    out = [[_celula(c) for c in _lista(r)] for r in linhas]
+    if cab:
+        out = [[_celula(c) for c in cab]] + out
+    out = [r for r in out if any(c.strip() for c in r)]
+    if not out:
+        log.warning("gerador_nidum: %s tabela ilegivel descartada (tipo %s)",
+                    metodo, type(valor).__name__)
+        return []
+    n = max(len(r) for r in out)
+    return [r + [""] * (n - len(r)) for r in out]
+
+
+def _normalizar_secoes(secoes, metodo="gerar_pdf"):
+    # Resolve os aliases de titulo e tabela da secao e normaliza a tabela.
+    for sec in secoes:
+        h = _campo_alias(sec, _ALIAS_HEADING, metodo)
+        if h and not sec.get("heading"):
+            sec["heading"] = h
+        t = _campo_alias(sec, _ALIAS_TABELA, metodo)
+        sec["tabela"] = _normalizar_tabela(t, metodo) if t else []
+    return secoes
+
+
 def _itens_loose(value, conversor_string):
     # Aceita lista de dicts OU lista de strings OU dict/string unico.
     # Strings sao convertidas em dict pelo conversor informado. Isso torna a
@@ -1739,7 +1810,9 @@ class Tools:
         :param titulo: titulo do documento.
         :param secoes: lista de secoes. Cada secao e um dicionario com:
             heading, paragrafos (opcional, lista), bullets (opcional, lista),
-            imagem (opcional, marcador tipo 'IMAGEM_1').
+            tabela (opcional), imagem (opcional, marcador tipo 'IMAGEM_1').
+            tabela = {"colunas": ["A", "B"], "linhas": [["a1", "b1"], ["a2", "b2"]]}
+            (ou lista de listas com o cabecalho na 1a linha). Celulas em texto curto.
         :param marca: aplica a identidade visual da Nidum (padrao True).
         :param ecossistema: sigla do ecossistema para a nomenclatura oficial (opcional).
         :param versao: numero de versao para o nome do arquivo (padrao 1).
@@ -1771,7 +1844,9 @@ class Tools:
         :param titulo: titulo do documento.
         :param secoes: lista de secoes. Cada secao e um dicionario com:
             heading, paragrafos (opcional, lista), bullets (opcional, lista),
-            tabela (opcional, lista de listas), imagem (opcional, 'IMAGEM_1').
+            tabela (opcional), imagem (opcional, marcador tipo 'IMAGEM_1').
+            tabela = {"colunas": ["A", "B"], "linhas": [["a1", "b1"], ["a2", "b2"]]}
+            (ou lista de listas com o cabecalho na 1a linha). Celulas em texto curto.
         :param marca: aplica a identidade visual da Nidum (padrao True).
         :param ecossistema: sigla do ecossistema para a nomenclatura oficial (opcional).
         :param versao: numero de versao para o nome do arquivo (padrao 1).
@@ -2546,6 +2621,7 @@ class Tools:
         secoes = _itens_loose(secoes, _texto_para_secao)
         if not secoes:
             return _diag_entrada_vazia("gerar_docx", "secoes", raw_secoes)
+        secoes = _normalizar_secoes(secoes, "gerar_docx")
         imgs = _normalizar_imagens(imagens)
 
         def _montar():
@@ -2694,6 +2770,32 @@ class Tools:
                 img_s = _imagem_do_item(imgs, sec)
                 if img_s is not None:
                     _imagem_par(img_s)
+                tabela = sec.get("tabela")
+                if tabela:
+                    # 2.9.1: o DOCX ignorava 'tabela' em silencio. Mesmo visual do PDF
+                    # (Brand Book v2): cabecalho em negrito fechado por fio escuro,
+                    # linhas separadas por fio pedra, sem fundo e sem zebra.
+                    tb = doc.add_table(rows=len(tabela), cols=len(tabela[0]))
+                    for i, r in enumerate(tabela):
+                        for j, valor in enumerate(r):
+                            cel = tb.cell(i, j)
+                            cel.text = valor
+                            for pc in cel.paragraphs:
+                                for run in pc.runs:
+                                    run.font.name = NIDUM_FONT
+                                    run.font.size = Pt(10)
+                                    run.font.color.rgb = ink
+                                    run.font.bold = (i == 0)
+                            if marca:
+                                bordas = OxmlElement("w:tcBorders")
+                                fio = OxmlElement("w:bottom")
+                                fio.set(qn("w:val"), "single")
+                                fio.set(qn("w:sz"), "6" if i == 0 else "4")
+                                fio.set(qn("w:color"),
+                                        NIDUM_PRETO if i == 0 else NIDUM_CINZA)
+                                bordas.append(fio)
+                                cel._tc.get_or_add_tcPr().append(bordas)
+                    doc.add_paragraph()
 
             if marca:
                 _logo_par(cor_logo)   # logo de ENCERRAMENTO (fim)
@@ -2725,6 +2827,7 @@ class Tools:
         secoes = _itens_loose(secoes, _texto_para_secao)
         if not secoes:
             return _diag_entrada_vazia("gerar_pdf", "secoes", raw_secoes)
+        secoes = _normalizar_secoes(secoes, "gerar_pdf")
         imgs = _normalizar_imagens(imagens)
 
         def _montar():
@@ -2904,10 +3007,49 @@ class Tools:
                         )
                 tabela = sec.get("tabela")
                 if tabela:
-                    tabela = [_lista(r) for r in _lista(tabela)]
-                    t = Table(tabela, hAlign="LEFT")
+                    # Celula como PARAGRAPH (2.9.1): texto puro numa Table do reportlab
+                    # nao quebra linha - frase longa passava da margem direita e sumia.
+                    # Largura: a pagina util dividida pelo tamanho do texto de cada
+                    # coluna (teto de 40 chars, piso de 4), para coluna de "#" nao
+                    # roubar o espaco da coluna de descricao. Piso: a maior PALAVRA da
+                    # coluna cabe inteira (senao "Automatizar?" quebrava no meio); o
+                    # que o piso acrescenta sai das colunas que estao acima dele.
+                    from xml.sax.saxutils import escape as _esc
+
+                    ncol = len(tabela[0])
+                    pesos = [
+                        min(40, max(4, max(len(r[c]) for r in tabela)))
+                        for c in range(ncol)
+                    ]
+                    larguras = [docp.width * p / sum(pesos) for p in pesos]
+                    pisos = [
+                        max(pdfmetrics.stringWidth(w, FONT_B, 10)
+                            for r in tabela for w in (r[c].split() or [""])) + 20
+                        for c in range(ncol)
+                    ]
+                    if sum(pisos) <= docp.width:
+                        falta = sum(max(0, p - l) for p, l in zip(pisos, larguras))
+                        folga = sum(max(0, l - p) for p, l in zip(pisos, larguras))
+                        if falta and folga:
+                            larguras = [
+                                p if l <= p else l - falta * (l - p) / folga
+                                for p, l in zip(pisos, larguras)
+                            ]
+                    st_cel = ParagraphStyle(
+                        "NidumCel", parent=st_body, fontSize=10, leading=13,
+                    )
+                    st_cel_cab = ParagraphStyle(
+                        "NidumCelCab", parent=st_cel,
+                        fontName=FONT_B if marca else FONT,
+                    )
+                    celulas = [
+                        [Paragraph(_esc(c).replace("\n", "<br/>"),
+                                   st_cel_cab if i == 0 else st_cel) for c in r]
+                        for i, r in enumerate(tabela)
+                    ]
+                    t = Table(celulas, colWidths=larguras, hAlign="LEFT", repeatRows=1)
                     estilo_t = [
-                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
                         ("FONTSIZE", (0, 0), (-1, -1), 10),
                         ("TEXTCOLOR", (0, 1), (-1, -1), ink),
                         ("LEFTPADDING", (0, 0), (-1, -1), 9),
