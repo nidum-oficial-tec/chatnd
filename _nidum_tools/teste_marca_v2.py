@@ -14,6 +14,8 @@ ARQUIVO (bytes que saem), nao no codigo-fonte:
 6. Titulos em iBrand com espacamento FECHADO (HTML, PPTX e DOCX).
 7. Botoes em minusculas com verbo.
 8. Os PNGs de logo do build na cor do v2 e com a MESMA margem transparente.
+9. iBrand com a medida certa nas letras acentuadas (o navegador desloca a letra).
+10. DOCX declara as fontes substitutas do Brand Book (Poppins e Inter).
 
 Monta os arquivos chamando os metodos privados com o upload trocado por um duble,
 igual as outras suites (sem subir o Open WebUI).
@@ -114,6 +116,32 @@ def _medir_logo(origem):
     return cores, img.size, img.getchannel("A").getbbox()
 
 
+def _letras_deslocadas(caminho):
+    # O navegador posiciona a letra pelo xMin gravado no desenho; ele tem de bater com a
+    # margem esquerda da tabela de larguras. O "u" acentuado vinha com o xMin do acento
+    # e saia deslocado ("Repu blica"). Tolerancia de 2 = arredondamento da fonte.
+    import struct
+    from reportlab.pdfbase.ttfonts import TTFontFile
+    f = TTFontFile(caminho, validate=0)
+    longo = struct.unpack(">h", f.get_table("head")[50:52])[0]
+    n_larg = struct.unpack(">H", f.get_table("hhea")[34:36])[0]
+    loca, glyf, hmtx = (f.get_table(t) for t in ("loca", "glyf", "hmtx"))
+    ruins = []
+    for cod in list(range(0x41, 0x7B)) + list(range(0xC0, 0x100)):
+        g = f.charToGlyph.get(cod)
+        if g is None:
+            continue
+        ini, fim = (struct.unpack(">2I", loca[g * 4:g * 4 + 8]) if longo else
+                    [v * 2 for v in struct.unpack(">2H", loca[g * 2:g * 2 + 4])])
+        if ini == fim or g >= n_larg:
+            continue
+        xmin = struct.unpack(">h", glyf[ini + 2:ini + 4])[0]
+        margem = struct.unpack(">h", hmtx[g * 4 + 2:g * 4 + 4])[0]
+        if abs(xmin - margem) > 2:
+            ruins.append("U+%04X" % cod)
+    return ruins
+
+
 def rodar(coro):
     CAPTURA.pop("ultimo", None)
     asyncio.run(coro)
@@ -133,6 +161,13 @@ def main():
     check("produto desconhecido nao derruba (cai no padrao)",
           G._acento_da_peca("xyz")[0] == "padrao")
     check("slogan v2 com acento", G.NIDUM_SLOGAN == SLOGAN_V2)
+
+    print("\n== fontes ==")
+    pasta_fontes = os.path.join(_BRAND, "fonts")
+    for nome in sorted(os.listdir(pasta_fontes)):
+        if nome.endswith(".ttf"):
+            ruins = _letras_deslocadas(os.path.join(pasta_fontes, nome))
+            check("%s sem letra deslocada %s" % (nome, ruins or ""), not ruins)
 
     print("\n== arquivos de logo ==")
     no_disco = {f[len("nidum-"):-len(".png")]
@@ -205,6 +240,12 @@ def main():
                    for n in zipfile.ZipFile(io.BytesIO(pptx)).namelist()
                    if n.startswith("ppt/slides/slide"))
     check("titulos com spc negativo (iBrand fechada)", b'spc="-' in xml)
+    fios = re.findall(rb"<p:cxnSp>.*?</p:cxnSp>", xml, re.S)
+    check("fios sem sombra (%d)" % len(fios),
+          bool(fios) and all(b"<a:effectLst/>" in fio for fio in fios))
+    sem_logo = [SLIDES[i]["tipo"] for i, sl in enumerate(prs.slides)
+                if not any(s.shape_type == MSO_SHAPE_TYPE.PICTURE for s in sl.shapes)]
+    check("todo slide com logo %s" % (sem_logo or ""), not sem_logo)
     check("acento azul prumo presente", b"174E78" in xml)
     check("encerramento usa o slogan v2",
           SLOGAN_V2.encode("utf-8") in xml)
@@ -229,6 +270,11 @@ def main():
         if "<w:sz " in r and "w:spacing" in r:
             ordem_ok = r.find("w:spacing") < r.find("<w:sz ")
     check("w:spacing antes de w:sz (ordem do schema do Word)", ordem_ok)
+    fontes = z.read("word/fontTable.xml").decode("utf-8")
+    for fonte, substituta in (("Ibrand", "Poppins"), ("Maxima Nouva", "Inter")):
+        check("DOCX: %s troca por %s, sem serifa" % (fonte, substituta), re.search(
+            '<w:font w:name="%s"><w:altName w:val="%s"/>.*?w:val="swiss"' % (fonte, substituta),
+            fontes))
     check("rodape com o slogan v2", SLOGAN_V2 in footer)
 
     print("\n== XLSX ==")
