@@ -1,10 +1,15 @@
 """
 title: Gerador de Arquivos Nidum
 author: Nidum
-version: 2.9.1
+version: 2.9.2
 description: Gera PPTX, XLSX, DOCX, PDF, HTML e APRESENTACAO HTML navegavel no servidor com alto padrao de acabamento (UX/UI) e a identidade do Brand Book nidum v2: fundo branco, cor do produto so nos detalhes, titulos em iBrand, textos em Maxima Nouva embutida, logos oficiais, contraste correto, layouts variados, rodapes e numeracao. Insere imagens anexadas pelo usuario. Devolve link de download nativo.
 requirements: python-pptx, openpyxl, python-docx, reportlab
 changelog:
+  2.9.2:
+    - PPTX: os fios saiam com SOMBRA (herdada do estilo do conector); a marca nao usa.
+    - PPTX: slides 'numerada' e 'divisao' ganham o logo no rodape, como os demais.
+    - DOCX: declara as substitutas da marca (Poppins nos titulos, Inter nos textos) e a
+      familia sem serifa. Sem a iBrand/Maxima instaladas, o Word trocava por Cambria.
   2.9.1:
     - TABELA NO PDF E NO DOCX (caso de 30/11/2026). O agente mandou a tabela como
       {"colunas": [...], "linhas": [[...]]} e o PDF imprimiu o dict como texto numa
@@ -358,6 +363,9 @@ NIDUM_PRUMO = "174E78"       # azul prumo - acento de nidum prumo (no lugar da t
 # nunca a palavra digitada na fonte (o i ganha pingo e o espaco entre letras muda).
 NIDUM_FONT = "Maxima Nouva"  # textos, rotulos e interface
 NIDUM_FONT_LOGO = "Ibrand"   # titulos e destaques
+# Substitutas do Brand Book v2 para quem nao tem as fontes. As da marca sao comerciais
+# e a iBrand so permite incorporacao restrita: por isso o DOCX nao as leva embutidas.
+NIDUM_FONTES_SUBSTITUTAS = ((NIDUM_FONT_LOGO, "Poppins"), (NIDUM_FONT, "Inter"))
 # Slogan v2 - assina todos os canais. "Fazer da casa um ninho." virou o PROPOSITO e
 # deixou de assinar peca. O "o" com acento entra por chr(0xF3) porque este arquivo e
 # ASCII-only (e um escape \u digitado aqui ja foi convertido em acento por editor).
@@ -2131,6 +2139,7 @@ class Tools:
             from pptx.dml.color import RGBColor
             from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
             from pptx.enum.shapes import MSO_SHAPE, MSO_CONNECTOR
+            from pptx.oxml.xmlchemy import OxmlElement
 
             def col(h):
                 return RGBColor(*_hex_to_rgb(h))
@@ -2219,6 +2228,8 @@ class Tools:
                 ln = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, x1, y1, x2, y2)
                 ln.line.color.rgb = cor
                 ln.line.width = Pt(1)
+                # O estilo do conector traz sombra de tema; a lista de efeitos vazia anula.
+                ln._element.spPr.append(OxmlElement("a:effectLst"))
                 return ln
 
             def add_ponto(slide, left, top, d=Inches(0.11)):
@@ -2395,6 +2406,8 @@ class Tools:
                         first = False
                         p.text = str(b)
                         estilo(p, 15, preto)
+                    if marca:
+                        add_logo(slide, Inches(11.1), Inches(6.8), Inches(1.6))
 
                 elif tipo == "numerada":
                     tf_t = add_caixa(slide, Inches(0.9), Inches(0.7), Inches(11.5), Inches(1.3))
@@ -2443,6 +2456,8 @@ class Tools:
                         if marca and idx < n_itens - 1:
                             add_fio(slide, Inches(1.9), y + Inches(0.8),
                                     Inches(12.4), y + Inches(0.8), pedra)
+                    if marca:
+                        add_logo(slide, Inches(11.1), Inches(6.8), Inches(1.6))
 
                 elif tipo == "cartoes":
                     tf_t = add_caixa(slide, Inches(0.9), Inches(0.55), Inches(11.5), Inches(1.1))
@@ -2677,7 +2692,26 @@ class Tools:
                 except Exception:
                     log.exception("gerador_nidum: falha ao limpar borda do titulo docx")
 
+            def _declarar_substitutas():
+                # Sem esta declaracao o Word nao sabe que tipo de letra e a da marca e
+                # escolhe uma com serifa quando ela nao esta instalada.
+                try:
+                    parte = next(p for p in doc.part.package.iter_parts()
+                                 if str(p.partname) == "/word/fontTable.xml")
+                    novas = "".join(
+                        '<w:font w:name="%s"><w:altName w:val="%s"/>'
+                        '<w:panose1 w:val="020B0604020202020204"/>'
+                        '<w:charset w:val="00"/><w:family w:val="swiss"/>'
+                        '<w:pitch w:val="variable"/></w:font>' % par
+                        for par in NIDUM_FONTES_SUBSTITUTAS)
+                    parte._blob = parte.blob.replace(
+                        b"</w:fonts>", novas.encode("ascii") + b"</w:fonts>")
+                except Exception:
+                    log.exception("gerador_nidum: falha ao declarar fontes no docx")
+
             doc = Document()
+            if marca:
+                _declarar_substitutas()
 
             # Logo de marca (regra 2.4.0: abertura E encerramento). Pagina branca ->
             # logo na cor do produto (escuro no padrao). So topo e fim.

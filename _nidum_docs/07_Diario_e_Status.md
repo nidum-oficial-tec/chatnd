@@ -13,6 +13,16 @@
 
 ---
 
+## 2026-12-25 — Acabamento do gerador e da fonte iBrand (tool 2.9.2)
+
+- **Gatilho:** testes em produção mostraram quatro desvios do Brand Book v2 nos arquivos gerados.
+- **PowerPoint:** os fios herdavam a sombra do tema; agora saem sem efeito. Slides numerados e de divisão ganham o logo no rodapé.
+- **Word:** o arquivo declara Poppins e Inter como substitutas. Sem as fontes da marca instaladas, o Word usava Cambria. As fontes não vão embutidas porque são comerciais e a iBrand só permite incorporação restrita.
+- **iBrand:** o arquivo oficial trazia a medida errada nas letras ù, ú, û e ü, e o navegador as deslocava. Só a medida mudou; o desenho é o mesmo. A cópia oficial da marca, fora do repositório, continua com o erro.
+- **Validação:** `teste_marca_v2.py` ganhou essas checagens, que falham na versão anterior. Antes e depois conferidos no PowerPoint, no Word e no navegador.
+
+---
+
 ## 2026-11-12 — Gerador de arquivos no Brand Book v2 (tool 2.9.0, no ar)
 
 - **Gatilho:** o Brand Book nidum v2 (novembro) saiu, e o gerador ainda seguia o v1 (julho). Base usada: `MKT_ManualBrandbook_12-11-2026_v2.md` (OneDrive, Marca - Design System).
