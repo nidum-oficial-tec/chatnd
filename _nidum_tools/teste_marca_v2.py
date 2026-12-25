@@ -13,6 +13,7 @@ ARQUIVO (bytes que saem), nao no codigo-fonte:
 5. UMA cor de acento por peca, escolhida pelo produto; logo na cor do produto.
 6. Titulos em iBrand com espacamento FECHADO (HTML, PPTX e DOCX).
 7. Botoes em minusculas com verbo.
+8. Os PNGs de logo do build na cor do v2 e com a MESMA margem transparente.
 
 Monta os arquivos chamando os metodos privados com o upload trocado por um duble,
 igual as outras suites (sem subir o Open WebUI).
@@ -21,6 +22,7 @@ USO: python _nidum_tools/teste_marca_v2.py
 """
 
 import asyncio
+import base64
 import io
 import os
 import re
@@ -78,7 +80,6 @@ SLOGAN_V1 = "fazer da casa um ninho"
 def _streams_pdf(pdf):
     # Junta o conteudo de todos os streams do PDF, decodificando ASCII85 + Flate
     # (o padrao do reportlab). Stream que nao decodifica e ignorado.
-    import base64
     import zlib
     out = b""
     for m in re.finditer(rb"stream\r?\n(.*?)endstream", pdf, re.S):
@@ -90,6 +91,27 @@ def _streams_pdf(pdf):
         except Exception:
             pass
     return out
+
+
+# Cor v2 de cada arquivo de logo. Escrita aqui, e nao lida das constantes do gerador:
+# o PNG e a constante mudam em lugares diferentes, e foi assim que o musgo do logo
+# ficou no #647260 da v1 enquanto o acento ja era #515E52.
+CORES_LOGO = {"areia": "E5E0D5", "azul": "4F7187", "escuro": "1F1E1B",
+              "terracota": "9A4A2E", "verde": "515E52"}
+# Area do desenho dentro do PNG de 1920x1080. O gerador compensa essa margem com
+# medidas fixas (_guarda_chrome_css no HTML, Indenter no PDF): PNG recortado rente
+# ao desenho sairia no tamanho errado.
+LOGO_TAMANHO = (1920, 1080)
+LOGO_DESENHO = (393, 393, 1527, 687)
+
+
+def _medir_logo(origem):
+    # Devolve (cores dos pixels opacos, tamanho, area do desenho) de um PNG.
+    from PIL import Image
+    img = Image.open(origem).convert("RGBA")
+    usadas = img.getcolors(maxcolors=img.width * img.height)
+    cores = {"%02X%02X%02X" % cor[:3] for _n, cor in usadas if cor[3] == 255}
+    return cores, img.size, img.getchannel("A").getbbox()
 
 
 def rodar(coro):
@@ -112,6 +134,18 @@ def main():
           G._acento_da_peca("xyz")[0] == "padrao")
     check("slogan v2 com acento", G.NIDUM_SLOGAN == SLOGAN_V2)
 
+    print("\n== arquivos de logo ==")
+    no_disco = {f[len("nidum-"):-len(".png")]
+                for f in os.listdir(os.path.join(_BRAND, "logos")) if f.endswith(".png")}
+    check("todo logo da pasta tem cor v2 conferida: %s" % sorted(no_disco),
+          no_disco == set(CORES_LOGO))
+    for nome in sorted(no_disco & set(CORES_LOGO)):
+        cores, tamanho, desenho = _medir_logo(G._logo_path(nome))
+        check("logo %s em #%s (lido: %s)" % (nome, CORES_LOGO[nome], sorted(cores)[:3]),
+              cores == {CORES_LOGO[nome]})
+        check("logo %s com a margem padrao" % nome,
+              tamanho == LOGO_TAMANHO and desenho == LOGO_DESENHO)
+
     print("\n== HTML (gerar_html) ==")
     html = rodar(T.gerar_html("t", "<h1>Oi</h1><p>x</p>", produto="nidum mundo"))
     h = html.decode("utf-8")
@@ -127,6 +161,13 @@ def main():
     check("slogan v2 no rodape", "Do im&oacute;vel que existe ao ninho." in h)
     check("sem o slogan v1", SLOGAN_V1 not in h.lower())
     check("botoes em minusculas", ">editar</button>" in h and ">salvar html</button>" in h)
+
+    # O logo EMBUTIDO no HTML, e nao so o arquivo da pasta: e ele que o usuario ve.
+    cv = rodar(T.gerar_html("t", "<h1>Oi</h1>", produto="casas vivas")).decode("utf-8")
+    m_logo = re.search(r"<header class=.nidum-header.*?base64,([A-Za-z0-9+/=]+)", cv, re.S)
+    check("casas vivas: logo do cabecalho na cor do acento (#515E52)",
+          bool(m_logo) and "--acento:#515E52" in cv
+          and _medir_logo(io.BytesIO(base64.b64decode(m_logo.group(1))))[0] == {"515E52"})
 
     print("\n== deck HTML (gerar_apresentacao_html) ==")
     deck = rodar(T.gerar_apresentacao_html("d", SLIDES, produto="casas vivas")).decode("utf-8")
